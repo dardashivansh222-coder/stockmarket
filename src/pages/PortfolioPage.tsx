@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { store } from "@/lib/tradingStore";
-import { formatINR, formatCompact } from "@/lib/market";
-import { PieChart, Wallet } from "lucide-react";
+import { formatINR } from "@/lib/market";
+import { Wallet } from "lucide-react";
 
 export function PortfolioPage() {
   useSyncExternalStore(

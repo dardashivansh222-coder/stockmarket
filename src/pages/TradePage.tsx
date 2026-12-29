@@ -5,7 +5,7 @@ import { TradePanel } from "@/components/TradePanel";
 import { PriceChart } from "@/components/PriceChart";
 import { formatINR, formatNumber, formatCompact } from "@/lib/market";
 import type { Instrument } from "@/lib/types";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 
 export function TradePage({ instruments }: { instruments: Instrument[] }) {
   useSyncExternalStore(

@@ -60,7 +60,7 @@ export function FnoPage() {
     const premium = chain.find((c) => c.strike === strikeSel)?.[optType === "CE" ? "ce" : "pe"] ?? 0;
     const range = Array.from({ length: 41 }, (_, i) => {
       const s = strikeSel * 0.8 + (strikeSel * 0.4 * i) / 40;
-      let intrinsic = optType === "CE" ? Math.max(s - strikeSel, 0) : Math.max(strikeSel - s, 0);
+      const intrinsic = optType === "CE" ? Math.max(s - strikeSel, 0) : Math.max(strikeSel - s, 0);
       const pnl = side === "BUY" ? (intrinsic - premium) * lotSize * lots : (premium - intrinsic) * lotSize * lots;
       return { spot: s, pnl };
     });

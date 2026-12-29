@@ -121,7 +121,6 @@ export function PriceChart({ yahooSymbol, height = 400 }: Props) {
     if (!chartRef.current || candles.length === 0) return;
     overlaySeries.current.forEach((s) => chartRef.current?.removeSeries(s));
     overlaySeries.current = [];
-    const dark = document.documentElement.classList.contains("dark");
 
     const addLine = (data: { time: Time; value: number }[], color: string, title: string) => {
       const s = chartRef.current!.addLineSeries({ color, lineWidth: 1, title, priceLineVisible: false, lastValueVisible: false });

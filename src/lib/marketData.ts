@@ -1,28 +1,34 @@
-import { supabase } from "./supabase";
 import type { Candle, Instrument, Quote } from "./types";
 
-const FUNCTION_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/market-data`;
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/$/, "");
+const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+const FUNCTION_URL = SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/market-data` : null;
 
 export type DataQuality = "LIVE" | "DELAYED" | "HISTORICAL" | "UNAVAILABLE";
 
-interface MarketDataStatus {
+export interface MarketDataStatus {
   quality: DataQuality;
   lastUpdate: number | null;
   message: string;
 }
 
-let cachedStatus: MarketDataStatus = { quality: "UNAVAILABLE", lastUpdate: null, message: "Not yet connected" };
-const listeners = new Set<(s: MarketDataStatus) => void>();
+let cachedStatus: MarketDataStatus = {
+  quality: "UNAVAILABLE",
+  lastUpdate: null,
+  message: "Market data has not been checked yet",
+};
 
-export function onStatusChange(fn: (s: MarketDataStatus) => void) {
-  listeners.add(fn);
-  fn(cachedStatus);
-  return () => listeners.delete(fn);
+const listeners = new Set<(status: MarketDataStatus) => void>();
+
+export function onStatusChange(listener: (status: MarketDataStatus) => void) {
+  listeners.add(listener);
+  listener(cachedStatus);
+  return () => listeners.delete(listener);
 }
 
 function setStatus(quality: DataQuality, message: string) {
   cachedStatus = { quality, lastUpdate: Date.now(), message };
-  listeners.forEach((fn) => fn(cachedStatus));
+  listeners.forEach((listener) => listener(cachedStatus));
 }
 
 export function getStatus() {
@@ -30,115 +36,190 @@ export function getStatus() {
 }
 
 async function callFunction(route: string, params: Record<string, string>): Promise<unknown> {
-  const url = new URL(`${FUNCTION_URL}/${route}`);
-  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
-  const res = await fetch(url.toString(), {
-    headers: { Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}` },
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: `Request failed (${res.status})` }));
-    throw new Error((body as { error?: string }).error ?? `Request failed (${res.status})`);
+  if (!FUNCTION_URL || !SUPABASE_ANON_KEY) {
+    throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.");
   }
-  return res.json();
+
+  const url = new URL(`${FUNCTION_URL}/${route}`);
+  Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
+
+  const response = await fetch(url.toString(), {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      apikey: SUPABASE_ANON_KEY,
+      Accept: "application/json",
+    },
+  });
+
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const errorMessage =
+      body && typeof body === "object" && "error" in body && typeof body.error === "string"
+        ? body.error
+        : `Market-data request failed (${response.status})`;
+    throw new Error(errorMessage);
+  }
+  return body;
 }
 
-interface YfQuoteResponse {
-  quoteResponse?: { result?: Array<Record<string, unknown>> };
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 }
 
-function toNumber(v: unknown): number | null {
-  return typeof v === "number" ? v : null;
+function asArray(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    : [];
+}
+
+function toNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function emptyQuote(instrument: Instrument): Quote {
+  return {
+    symbol: instrument.symbol,
+    yahooSymbol: instrument.yahoo_suffix,
+    price: null,
+    previousClose: null,
+    change: null,
+    changePercent: null,
+    open: null,
+    high: null,
+    low: null,
+    volume: null,
+    marketState: null,
+    updatedAt: Date.now(),
+  };
+}
+
+function unwrapYahooPayload(response: unknown): Record<string, unknown> {
+  const outer = asRecord(response);
+  // The Edge Function returns { source, data } for Yahoo quote/search/news routes.
+  // Accept both wrapped and unwrapped responses to remain backward compatible.
+  return asRecord(outer.data ?? response);
 }
 
 export async function fetchQuotes(instruments: Instrument[]): Promise<Map<string, Quote>> {
-  if (instruments.length === 0) return new Map();
-  const yahooSymbols = [...new Set(instruments.map((i) => i.yahoo_suffix))];
   const quotes = new Map<string, Quote>();
+  if (instruments.length === 0) return quotes;
+
+  const uniqueSymbols = [...new Set(instruments.map((instrument) => instrument.yahoo_suffix).filter(Boolean))];
   try {
-    const data = await callFunction("quote", { symbols: yahooSymbols.join(",") }) as YfQuoteResponse;
-    const results = data.quoteResponse?.result ?? [];
-    const byYahoo = new Map<string, Record<string, unknown>>();
-    results.forEach((r) => byYahoo.set(String(r.symbol), r));
-    let anyPrice = false;
-    instruments.forEach((inst) => {
-      const r = byYahoo.get(inst.yahoo_suffix);
-      if (!r) {
-        quotes.set(inst.symbol, {
-          symbol: inst.symbol,
-          yahooSymbol: inst.yahoo_suffix,
-          price: null, previousClose: null, change: null, changePercent: null,
-          open: null, high: null, low: null, volume: null,
-          marketState: null, updatedAt: Date.now(),
-        });
+    const response = await callFunction("quote", { symbols: uniqueSymbols.join(",") });
+    const payload = unwrapYahooPayload(response);
+    const quoteResponse = asRecord(payload.quoteResponse);
+    const results = asArray(quoteResponse.result);
+    const byYahooSymbol = new Map<string, Record<string, unknown>>();
+    results.forEach((result) => {
+      if (typeof result.symbol === "string") byYahooSymbol.set(result.symbol, result);
+    });
+
+    let receivedPrice = false;
+    instruments.forEach((instrument) => {
+      const result = byYahooSymbol.get(instrument.yahoo_suffix);
+      if (!result) {
+        quotes.set(instrument.symbol, emptyQuote(instrument));
         return;
       }
-      const price = toNumber(r.regularMarketPrice);
-      if (price != null) anyPrice = true;
-      quotes.set(inst.symbol, {
-        symbol: inst.symbol,
-        yahooSymbol: inst.yahoo_suffix,
+
+      const price = toNumber(result.regularMarketPrice);
+      if (price !== null) receivedPrice = true;
+      const providerTime = toNumber(result.regularMarketTime);
+
+      quotes.set(instrument.symbol, {
+        symbol: instrument.symbol,
+        yahooSymbol: instrument.yahoo_suffix,
         price,
-        previousClose: toNumber(r.previousClose ?? r.chartPreviousClose),
-        change: toNumber(r.regularMarketChange),
-        changePercent: toNumber(r.regularMarketChangePercent),
-        open: toNumber(r.regularMarketOpen),
-        high: toNumber(r.regularMarketDayHigh),
-        low: toNumber(r.regularMarketDayLow),
-        volume: toNumber(r.regularMarketVolume),
-        marketState: (r.marketState as string) ?? null,
-        updatedAt: Date.now(),
+        previousClose: toNumber(result.previousClose ?? result.chartPreviousClose),
+        change: toNumber(result.regularMarketChange),
+        changePercent: toNumber(result.regularMarketChangePercent),
+        open: toNumber(result.regularMarketOpen),
+        high: toNumber(result.regularMarketDayHigh),
+        low: toNumber(result.regularMarketDayLow),
+        volume: toNumber(result.regularMarketVolume),
+        marketState: typeof result.marketState === "string" ? result.marketState : null,
+        updatedAt: providerTime !== null ? providerTime * 1000 : Date.now(),
       });
     });
-    if (anyPrice) {
-      setStatus("DELAYED", "Live NSE/BSE prices via Yahoo Finance (may be delayed up to 15 min during market hours)");
-    } else {
-      setStatus("UNAVAILABLE", "Connected but no price data returned — showing fallback");
-    }
-  } catch {
-    setStatus("UNAVAILABLE", "Market data connection failed — showing fallback prices");
+
+    setStatus(
+      receivedPrice ? "DELAYED" : "UNAVAILABLE",
+      receivedPrice
+        ? "Yahoo Finance quotes received. Treat as delayed/indicative data; this is not a guaranteed real-time NSE/BSE feed."
+        : "The provider responded but returned no usable prices. Check symbols and provider availability.",
+    );
+  } catch (error) {
+    instruments.forEach((instrument) => quotes.set(instrument.symbol, emptyQuote(instrument)));
+    const message = error instanceof Error ? error.message : "Unknown market-data error";
+    setStatus("UNAVAILABLE", `Market data unavailable: ${message}`);
   }
+
   return quotes;
 }
 
 export async function fetchCandles(
   yahooSymbol: string,
   range: string,
-  interval: string
+  interval: string,
 ): Promise<Candle[]> {
-  const data = await callFunction("chart", { symbol: yahooSymbol, range, interval }) as {
-    candles?: Candle[];
-  };
-  return (data.candles ?? []).map((c) => ({
-    ...c,
-    time: c.time,
-    open: Number(c.open),
-    high: Number(c.high),
-    low: Number(c.low),
-    close: Number(c.close),
-    volume: Number(c.volume ?? 0),
-  }));
-}
+  const response = asRecord(await callFunction("chart", { symbol: yahooSymbol, range, interval }));
+  // The Edge Function already converts Yahoo's chart response to { candles }.
+  const candles = asArray(response.candles);
+  const parsed = candles
+    .map((candle) => ({
+      time: toNumber(candle.time),
+      open: toNumber(candle.open),
+      high: toNumber(candle.high),
+      low: toNumber(candle.low),
+      close: toNumber(candle.close),
+      volume: toNumber(candle.volume) ?? 0,
+    }))
+    .filter(
+      (candle): candle is Candle =>
+        candle.time !== null &&
+        candle.open !== null &&
+        candle.high !== null &&
+        candle.low !== null &&
+        candle.close !== null,
+    );
 
-interface YfSearchResponse {
-  quotes?: Array<Record<string, unknown>>;
+  setStatus("HISTORICAL", "Historical candles received from Yahoo Finance.");
+  return parsed;
 }
 
 export async function searchYahoo(query: string): Promise<Instrument[]> {
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) return [];
+
   try {
-    const data = await callFunction("search", { q: query }) as YfSearchResponse;
-    return (data.quotes ?? [])
-      .filter((q) => typeof q.symbol === "string")
-      .map((q) => ({
-        symbol: String(q.symbol).replace(/\.(NS|BO)$/, "").replace("%5E", "").replace("^", ""),
-        name: String(q.shortname ?? q.longname ?? "Unknown"),
-        exchange: String(q.symbol).endsWith(".BO") ? "BSE" : String(q.exchDisp ?? "NSE"),
-        sector: String(q.sector ?? "") || null,
-        is_index: String(q.quoteType ?? "").includes("INDEX"),
-        is_etf: String(q.quoteType ?? "") === "ETF",
-        market_cap_category: null,
-        yahoo_suffix: String(q.symbol),
-      }));
-  } catch {
+    const response = await callFunction("search", { q: trimmedQuery });
+    const payload = unwrapYahooPayload(response);
+    return asArray(payload.quotes)
+      .filter((quote) => typeof quote.symbol === "string")
+      .map((quote) => {
+        const yahooSymbol = String(quote.symbol);
+        return {
+          symbol: yahooSymbol.replace(/\.(NS|BO)$/, "").replace(/^%5E|^\^/, ""),
+          name: String(quote.shortname ?? quote.longname ?? yahooSymbol),
+          exchange: yahooSymbol.endsWith(".BO") ? "BSE" : String(quote.exchDisp ?? "NSE"),
+          sector: typeof quote.sector === "string" ? quote.sector : null,
+          is_index: String(quote.quoteType ?? "").toUpperCase().includes("INDEX"),
+          is_etf: String(quote.quoteType ?? "").toUpperCase() === "ETF",
+          market_cap_category: null,
+          yahoo_suffix: yahooSymbol,
+        };
+      });
+  } catch (error) {
+    console.error("Stock search failed:", error);
     return [];
   }
 }
@@ -152,14 +233,16 @@ export interface NewsItem {
 
 export async function fetchNews(query = "indian stock market"): Promise<NewsItem[]> {
   try {
-    const data = await callFunction("news", { q: query }) as { news?: Array<Record<string, unknown>> };
-    return (data.news ?? []).map((n) => ({
-      title: String(n.title ?? ""),
-      publisher: String(n.publisher ?? ""),
-      link: String(n.link ?? ""),
-      publishedAt: Number(n.providerPublishTime ?? 0) * 1000,
-    }));
-  } catch {
+    const response = await callFunction("news", { q: query });
+    const payload = unwrapYahooPayload(response);
+    return asArray(payload.news).map((item) => ({
+      title: String(item.title ?? ""),
+      publisher: String(item.publisher ?? item.publisherName ?? ""),
+      link: String(item.link ?? asRecord(item.canonicalUrl).url ?? ""),
+      publishedAt: (toNumber(item.providerPublishTime) ?? 0) * 1000,
+    })).filter((item) => item.title.length > 0);
+  } catch (error) {
+    console.error("Market news request failed:", error);
     return [];
   }
 }

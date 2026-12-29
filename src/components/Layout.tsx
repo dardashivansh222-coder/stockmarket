@@ -1,4 +1,4 @@
-import { Activity, LineChart, Wallet, BookOpen, GraduationCap, Newspaper, BarChart3, Search, Sun, Moon, Layers, ScrollText } from "lucide-react";
+import { Activity, LineChart, Wallet, BookOpen, GraduationCap, Newspaper, BarChart3, Sun, Moon, Layers, ScrollText } from "lucide-react";
 import { useTheme, useMarketClock } from "@/hooks/useTheme";
 import { getMarketStatus } from "@/lib/market";
 import { DataQualityBadge } from "./DataQualityBadge";

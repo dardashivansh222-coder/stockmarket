@@ -4,7 +4,7 @@ import { fetchNews, type NewsItem } from "@/lib/marketData";
 import { formatINR, formatCompact } from "@/lib/market";
 import type { Instrument } from "@/lib/types";
 import { useEffect, useState } from "react";
-import { TrendingUp, TrendingDown, Flame, LayoutGrid, RefreshCw, ArrowUpRight, ArrowDownRight, Wallet, PieChart } from "lucide-react";
+import { TrendingUp, TrendingDown, Flame, LayoutGrid, ArrowUpRight, ArrowDownRight, Wallet, PieChart } from "lucide-react";
 import { RefreshButton } from "@/components/DataQualityBadge";
 
 export function DashboardPage({ instruments, onRefresh }: { instruments: Instrument[]; onRefresh: () => void }) {
