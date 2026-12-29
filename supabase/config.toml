@@ -1,0 +1,4 @@
+project_id = "indian-stock-market-pro"
+
+[functions.market-data]
+verify_jwt = false
